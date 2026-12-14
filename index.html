@@ -7,10 +7,12 @@
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:sans-serif;color:#fff;touch-action:none;user-select:none}
 canvas{position:fixed;top:0;left:0}
+#look{position:fixed;inset:0;z-index:1;touch-action:none}
 #hud{position:fixed;top:8px;left:8px;right:8px;font-weight:bold;text-shadow:0 0 4px #000;pointer-events:none;z-index:2}
-#joy{position:fixed;left:24px;bottom:24px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.15);border:2px solid rgba(255,255,255,.4);z-index:2}
+#joy{position:fixed;left:24px;bottom:24px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.15);border:2px solid rgba(255,255,255,.4);z-index:3;touch-action:none}
 #knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:rgba(255,255,255,.5);pointer-events:none}
-#fire{position:fixed;right:24px;bottom:40px;width:90px;height:90px;border-radius:50%;background:rgba(239,68,68,.75);border:0;color:#fff;font-size:16px;z-index:2}
+#fire{position:fixed;right:24px;bottom:40px;width:90px;height:90px;border-radius:50%;background:rgba(239,68,68,.75);border:0;color:#fff;font-size:16px;z-index:3;touch-action:none}
+#cross{position:fixed;left:50%;top:50%;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:rgba(255,255,255,.8);z-index:2;pointer-events:none}
 .screen{position:fixed;inset:0;background:rgba(0,0,0,.86);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;z-index:5;padding:16px;text-align:center}
 .hidden{display:none!important}
 button.b{padding:12px 18px;font-size:17px;border:0;border-radius:10px;background:#3b82f6;color:#fff;min-width:230px}
@@ -19,6 +21,8 @@ button.s{background:#475569}
 </style>
 </head>
 <body>
+<div id="look"></div>
+<div id="cross"></div>
 <div id="hud"></div>
 <div id="joy"><div id="knob"></div></div>
 <button id="fire">FIRE</button>
@@ -158,6 +162,7 @@ function moveEnt(e,dx,dz){
 
 // ---------- Game state ----------
 let running=false,kills=0,zoneR=MAP*0.9,zoneT=0,last=0,firing=false;
+let camYaw=0,camPitch=0.35;          // camera rotation (yaw = left/right, pitch = up/down)
 const joy={x:0,y:0};
 const keys={};
 addEventListener('keydown',e=>keys[e.key.toLowerCase()]=true);
@@ -171,7 +176,7 @@ function tracer(a,b){
 function shoot(s,t){
   const dx=t.mesh.position.x-s.mesh.position.x,dz=t.mesh.position.z-s.mesh.position.z;
   const d=Math.hypot(dx,dz);
-  s.mesh.rotation.y=Math.atan2(dx,dz);
+  if(!s.isPlayer)s.mesh.rotation.y=Math.atan2(dx,dz);
   const from=new THREE.Vector3(0.22,1.12,0.6).applyAxisAngle(new THREE.Vector3(0,1,0),s.mesh.rotation.y).add(s.mesh.position);
   const to=new THREE.Vector3(t.mesh.position.x,1.1,t.mesh.position.z);
   tracer(from,to);
@@ -198,22 +203,52 @@ function endGame(win){
   show('end');
 }
 
+// Finds the nearest enemy that is inside the center of the camera view
+function findAimTarget(){
+  const f={x:Math.sin(camYaw),z:Math.cos(camYaw)};
+  let best=null,bd=45;
+  for(const e of entities){
+    if(e===player||!e.alive)continue;
+    const dx=e.mesh.position.x-player.mesh.position.x,dz=e.mesh.position.z-player.mesh.position.z;
+    const d=Math.hypot(dx,dz);
+    if(d<bd&&d>0.01&&(dx*f.x+dz*f.z)/d>0.93){bd=d;best=e;}
+  }
+  return best;
+}
+
 function update(dt){
-  // Player movement: joystick or keyboard (WASD)
+  // Camera rotation with keyboard arrows
+  if(keys.arrowleft)camYaw-=2*dt;
+  if(keys.arrowright)camYaw+=2*dt;
+  if(keys.arrowup)camPitch=Math.min(1,camPitch+dt);
+  if(keys.arrowdown)camPitch=Math.max(0.05,camPitch-dt);
+
+  // Forward and right directions based on camera yaw
+  const f={x:Math.sin(camYaw),z:Math.cos(camYaw)};
+  const r={x:Math.cos(camYaw),z:-Math.sin(camYaw)};
+
+  // Movement input: joystick or keyboard (WASD)
   let ix=joy.x,iz=joy.y;
   if(keys.a)ix-=1;if(keys.d)ix+=1;if(keys.w)iz-=1;if(keys.s)iz+=1;
   const len=Math.hypot(ix,iz);if(len>1){ix/=len;iz/=len;}
+
   if(player.alive){
-    let target=null,bd=40;
-    for(const e of entities)if(e!==player&&e.alive){const d=dist(player,e);if(d<bd){bd=d;target=e;}}
+    // Character always faces the camera direction
+    player.mesh.rotation.y=camYaw;
+    // Move relative to camera: up on joystick = forward
+    if(ix||iz){
+      const wx=r.x*ix+f.x*(-iz), wz=r.z*ix+f.z*(-iz);
+      moveEnt(player,wx*6*dt,wz*6*dt);
+    }
+    // Fire in the direction the camera is looking
     player.cd-=dt;
     const wantFire=firing||keys[' '];
-    if(wantFire&&target&&player.cd<=0){shoot(player,target);player.cd=0.25;}
-    if(ix||iz){
-      moveEnt(player,ix*6*dt,iz*6*dt);
-      if(!(wantFire&&target))player.mesh.rotation.y=Math.atan2(ix,iz);
+    if(wantFire&&player.cd<=0){
+      const target=findAimTarget();
+      if(target){shoot(player,target);player.cd=0.25;}
     }
   }
+
   // Bot AI
   for(const e of entities){
     if(e.isPlayer||!e.alive)continue;
@@ -228,6 +263,7 @@ function update(dt){
     moveEnt(e,dx*2.5*dt,dz*2.5*dt);
     if(!t)e.mesh.rotation.y=Math.atan2(dx,dz);
   }
+
   // Shrinking zone
   zoneT+=dt;
   if(zoneT>25)zoneR=Math.max(8,zoneR-dt*1.2);
@@ -242,10 +278,14 @@ function update(dt){
   entities=entities.filter(e=>e.alive);
   const aliveCount=entities.length;
   if(running&&player.alive&&aliveCount===1)endGame(true);
-  // Camera follows player
+
+  // Third-person camera behind the player, rotated by camYaw and camPitch
   const p=player.mesh.position;
-  cam.position.set(p.x,10,p.z+11);
-  cam.lookAt(p.x,1,p.z);
+  const dist=9;
+  const hz=Math.cos(camPitch)*dist, hy=Math.sin(camPitch)*dist;
+  cam.position.set(p.x-f.x*hz, 1.6+hy, p.z-f.z*hz);
+  cam.lookAt(p.x,1.3,p.z);
+
   document.getElementById('hud').textContent=
     'Alive: '+aliveCount+' | Kills: '+kills+' | HP: '+Math.max(0,Math.round(player.hp));
 }
@@ -263,13 +303,14 @@ function startGame(){
   player=spawn(true,eq,female);
   for(let i=0;i<49;i++)spawn(false,randOutfit(),Math.random()<0.5);
   zoneR=MAP*0.9;zoneT=0;kills=0;firing=false;
+  camYaw=0;camPitch=0.35;
   S.games++;save();
   running=true;last=performance.now();
   show(null);
   requestAnimationFrame(loop);
 }
 
-// ---------- Controls ----------
+// ---------- Movement joystick ----------
 const joyEl=document.getElementById('joy'),knob=document.getElementById('knob');
 let joyActive=false;
 function moveJoy(e){
@@ -286,6 +327,24 @@ joyEl.addEventListener('pointermove',e=>{if(joyActive)moveJoy(e);});
 joyEl.addEventListener('pointerup',resetJoy);
 joyEl.addEventListener('pointercancel',resetJoy);
 
+// ---------- Camera look (drag anywhere that is not a button or joystick) ----------
+const lookEl=document.getElementById('look');
+let lookId=null,lastX=0,lastY=0;
+lookEl.addEventListener('pointerdown',e=>{
+  lookId=e.pointerId;lastX=e.clientX;lastY=e.clientY;
+  lookEl.setPointerCapture(e.pointerId);
+});
+lookEl.addEventListener('pointermove',e=>{
+  if(e.pointerId!==lookId)return;
+  camYaw+=(e.clientX-lastX)*0.008;
+  camPitch=Math.max(0.05,Math.min(1,camPitch+(e.clientY-lastY)*0.005));
+  lastX=e.clientX;lastY=e.clientY;
+});
+function endLook(){lookId=null;}
+lookEl.addEventListener('pointerup',endLook);
+lookEl.addEventListener('pointercancel',endLook);
+
+// ---------- Fire button ----------
 const fireBtn=document.getElementById('fire');
 fireBtn.addEventListener('pointerdown',e=>{firing=true;fireBtn.setPointerCapture(e.pointerId);});
 fireBtn.addEventListener('pointerup',()=>firing=false);
@@ -295,8 +354,11 @@ fireBtn.addEventListener('pointercancel',()=>firing=false);
 function show(id){
   ['lobby','outfit','end'].forEach(x=>document.getElementById(x).classList.add('hidden'));
   if(id)document.getElementById(id).classList.remove('hidden');
-  document.getElementById('fire').style.display=id?'none':'block';
-  document.getElementById('joy').style.display=id?'none':'block';
+  const inGame=!id;
+  document.getElementById('fire').style.display=inGame?'block':'none';
+  document.getElementById('joy').style.display=inGame?'block':'none';
+  document.getElementById('look').style.display=inGame?'block':'none';
+  document.getElementById('cross').style.display=inGame?'block':'none';
 }
 function renderGender(){document.getElementById('genderBtn').textContent='Character: '+(female?'Female':'Male')+' (change)';}
 function renderOutfit(){
@@ -320,10 +382,4 @@ document.getElementById('playBtn').onclick=startGame;
 document.getElementById('againBtn').onclick=startGame;
 document.getElementById('menuBtn').onclick=()=>show('lobby');
 document.getElementById('backBtn').onclick=()=>show('lobby');
-document.getElementById('outfitBtn').onclick=()=>{renderOutfit();show('outfit');};
-document.getElementById('genderBtn').onclick=()=>{female=!female;save();renderGender();};
-renderGender();
-show('lobby');
-</script>
-</body>
-</html>
+document.getElementById('outfitBtn').oncli
