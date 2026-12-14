@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Battle Royale</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:sans-serif;color:#fff;touch-action:none;user-select:none}
+canvas{position:fixed;top:0;left:0}
+#hud{position:fixed;top:8px;left:8px;right:8px;font-weight:bold;text-shadow:0 0 4px #000;pointer-events:none;z-index:2}
+#joy{position:fixed;left:24px;bottom:24px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.15);border:2px solid rgba(255,255,255,.4);z-index:2}
+#knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:rgba(255,255,255,.5);pointer-events:none}
+#fire{position:fixed;right:24px;bottom:40px;width:90px;height:90px;border-radius:50%;background:rgba(239,68,68,.75);border:0;color:#fff;font-size:16px;z-index:2}
+.screen{position:fixed;inset:0;background:rgba(0,0,0,.86);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;z-index:5;padding:16px;text-align:center}
+.hidden{display:none!important}
+button.b{padding:12px 18px;font-size:17px;border:0;border-radius:10px;background:#3b82f6;color:#fff;min-width:230px}
+button.s{background:#475569}
+.row{background:#1e293b;padding:8px;border-radius:8px;width:min(340px,92vw);display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:14px}
+</style>
+</head>
+<body>
+<div id="hud"></div>
+<div id="joy"><div id="knob"></div></div>
+<button id="fire">FIRE</button>
+
+<div id="lobby" class="screen">
+  <h1>Battle Royale</h1>
+  <button class="b" id="playBtn">Play</button>
+  <button class="b s" id="outfitBtn">Outfits and Tasks</button>
+  <button class="b s" id="genderBtn"></button>
+</div>
+
+<div id="outfit" class="screen hidden">
+  <h2>Outfits and Tasks</h2>
+  <p id="st" style="margin:0"></p>
+  <div id="list" style="display:flex;flex-direction:column;gap:6px"></div>
+  <button class="b s" id="backBtn">Back</button>
+</div>
+
+<div id="end" class="screen hidden">
+  <h2 id="endTitle"></h2>
+  <p id="endInfo" style="margin:0"></p>
+  <button class="b" id="againBtn">Play Again</button>
+  <button class="b s" id="menuBtn">Main Menu</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ---------- Data and save ----------
+const S=JSON.parse(localStorage.getItem('br_stats')||'{"kills":0,"wins":0,"games":0}');
+let eq=JSON.parse(localStorage.getItem('br_eq')||'{"shirt":"s_green","pants":"p_navy","boots":"b_black"}');
+let female=localStorage.getItem('br_f')==='1';
+function save(){
+  localStorage.setItem('br_stats',JSON.stringify(S));
+  localStorage.setItem('br_eq',JSON.stringify(eq));
+  localStorage.setItem('br_f',female?'1':'0');
+}
+
+// Outfits only change appearance, never combat power. Some unlock through tasks.
+const ITEMS=[
+  {id:'s_green',t:'shirt',n:'Green Shirt',c:0x22c55e,req:'Default',ok:()=>true},
+  {id:'s_blue',t:'shirt',n:'Blue Shirt',c:0x3b82f6,req:'10 kills',ok:()=>S.kills>=10},
+  {id:'s_red',t:'shirt',n:'Red Shirt',c:0xdc2626,req:'1 win',ok:()=>S.wins>=1},
+  {id:'p_navy',t:'pants',n:'Navy Pants',c:0x1e3a8a,req:'Default',ok:()=>true},
+  {id:'p_brown',t:'pants',n:'Brown Pants',c:0x78350f,req:'25 kills',ok:()=>S.kills>=25},
+  {id:'b_black',t:'boots',n:'Black Boots',c:0x111827,req:'Default',ok:()=>true},
+  {id:'b_gold',t:'boots',n:'Gold Boots',c:0xeab308,req:'3 wins',ok:()=>S.wins>=3}
+];
+const TYPE_NAME={shirt:'Shirt',pants:'Pants',boots:'Boots'};
+const colorOf=id=>ITEMS.find(i=>i.id===id).c;
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+const SHIRTS=ITEMS.filter(i=>i.t==='shirt'),PANTS=ITEMS.filter(i=>i.t==='pants'),BOOTS=ITEMS.filter(i=>i.t==='boots');
+function randOutfit(){return{shirt:pick(SHIRTS).id,pants:pick(PANTS).id,boots:pick(BOOTS).id};}
+
+// ---------- 3D scene ----------
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87ceeb);
+scene.fog=new THREE.Fog(0x87ceeb,60,160);
+const cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.1,300);
+scene.add(new THREE.HemisphereLight(0xffffff,0x3f5f2f,1));
+const sun=new THREE.DirectionalLight(0xffffff,0.7);
+sun.position.set(30,60,20);scene.add(sun);
+addEventListener('resize',()=>{
+  renderer.setSize(innerWidth,innerHeight);
+  cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();
+});
+
+const MAP=110;
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(MAP*2,MAP*2),new THREE.MeshLambertMaterial({color:0x4d7c3a}));
+ground.rotation.x=-Math.PI/2;scene.add(ground);
+
+const obstacles=[];
+const BCOL=[0xd6d3d1,0x9ca3af,0xfde68a,0x93c5fd];
+for(let i=0;i<70;i++){
+  const w=4+Math.random()*8,d=4+Math.random()*8,h=3+Math.random()*12;
+  const x=(Math.random()*2-1)*(MAP-10),z=(Math.random()*2-1)*(MAP-10);
+  if(Math.hypot(x,z)<12)continue;
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:pick(BCOL)}));
+  m.position.set(x,h/2,z);scene.add(m);
+  obstacles.push({x,z,hw:w/2,hd:d/2});
+}
+
+const zoneRing=new THREE.Mesh(new THREE.RingGeometry(0.97,1,96),
+  new THREE.MeshBasicMaterial({color:0x3b82f6,side:THREE.DoubleSide,transparent:true,opacity:0.8}));
+zoneRing.rotation.x=-Math.PI/2;zoneRing.position.y=0.3;scene.add(zoneRing);
+
+function blocked(x,z,r){
+  if(Math.abs(x)>MAP-2||Math.abs(z)>MAP-2)return true;
+  for(const o of obstacles)if(Math.abs(x-o.x)<o.hw+r&&Math.abs(z-o.z)<o.hd+r)return true;
+  return false;
+}
+function randPos(){
+  let x,z;
+  do{x=(Math.random()*2-1)*(MAP-8);z=(Math.random()*2-1)*(MAP-8);}while(blocked(x,z,1));
+  return[x,z];
+}
+
+// ---------- Human character ----------
+function makeHuman(outfit,isFemale){
+  const g=new THREE.Group();
+  const M=c=>new THREE.MeshLambertMaterial({color:c});
+  const part=(w,h,d,c,x,y,z)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),M(c));m.position.set(x,y,z);g.add(m);};
+  const tw=isFemale?0.5:0.62;
+  part(0.22,0.8,0.22,colorOf(outfit.pants),-0.15,0.4,0);
+  part(0.22,0.8,0.22,colorOf(outfit.pants),0.15,0.4,0);
+  part(0.24,0.16,0.28,colorOf(outfit.boots),-0.15,0.08,0.02);
+  part(0.24,0.16,0.28,colorOf(outfit.boots),0.15,0.08,0.02);
+  part(tw,0.75,0.3,colorOf(outfit.shirt),0,1.17,0);
+  part(0.17,0.7,0.17,0xf1c27d,-tw/2-0.1,1.15,0);
+  part(0.17,0.7,0.17,0xf1c27d,tw/2+0.1,1.15,0);
+  const head=new THREE.Mesh(new THREE.SphereGeometry(0.22,16,12),M(0xf1c27d));
+  head.position.set(0,1.72,0);g.add(head);
+  part(0.46,0.14,0.46,0x3b2a1a,0,1.9,0);
+  if(isFemale)part(0.44,0.5,0.2,0x3b2a1a,0,1.6,-0.14);
+  part(0.1,0.12,0.5,0x1f2937,0.22,1.12,0.3);
+  return g;
+}
+
+// ---------- Entities (player and bots) ----------
+let entities=[],player=null;
+function spawn(isPlayer,outfit,fem){
+  const [x,z]=randPos();
+  const mesh=makeHuman(outfit,fem);
+  mesh.position.set(x,0,z);scene.add(mesh);
+  const e={mesh,isPlayer,alive:true,hp:100,cd:Math.random()*0.5,wa:Math.random()*6.28,wt:0};
+  entities.push(e);return e;
+}
+const dist=(a,b)=>Math.hypot(a.mesh.position.x-b.mesh.position.x,a.mesh.position.z-b.mesh.position.z);
+function moveEnt(e,dx,dz){
+  const p=e.mesh.position;
+  if(!blocked(p.x+dx,p.z,0.4))p.x+=dx;
+  if(!blocked(p.x,p.z+dz,0.4))p.z+=dz;
+}
+
+// ---------- Game state ----------
+let running=false,kills=0,zoneR=MAP*0.9,zoneT=0,last=0,firing=false;
+const joy={x:0,y:0};
+const keys={};
+addEventListener('keydown',e=>keys[e.key.toLowerCase()]=true);
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+
+function tracer(a,b){
+  const g=new THREE.BufferGeometry().setFromPoints([a,b]);
+  const l=new THREE.Line(g,new THREE.LineBasicMaterial({color:0xfde047}));
+  scene.add(l);setTimeout(()=>{scene.remove(l);g.dispose();},80);
+}
+function shoot(s,t){
+  const dx=t.mesh.position.x-s.mesh.position.x,dz=t.mesh.position.z-s.mesh.position.z;
+  const d=Math.hypot(dx,dz);
+  s.mesh.rotation.y=Math.atan2(dx,dz);
+  const from=new THREE.Vector3(0.22,1.12,0.6).applyAxisAngle(new THREE.Vector3(0,1,0),s.mesh.rotation.y).add(s.mesh.position);
+  const to=new THREE.Vector3(t.mesh.position.x,1.1,t.mesh.position.z);
+  tracer(from,to);
+  const acc=(s.isPlayer?0.9:0.45)-d/120;
+  if(Math.random()<acc){
+    t.hp-=s.isPlayer?34:20;
+    if(t.hp<=0)dead(t,s);
+  }
+}
+function dead(t,killer){
+  if(!t.alive)return;
+  t.alive=false;scene.remove(t.mesh);
+  if(killer&&killer.isPlayer){kills++;S.kills++;save();}
+  if(t.isPlayer)endGame(false);
+}
+function endGame(win){
+  if(!running)return;
+  running=false;
+  if(win)S.wins++;
+  save();
+  const rank=win?1:entities.filter(e=>e.alive&&!e.isPlayer).length+1;
+  document.getElementById('endTitle').textContent=win?'🏆 Victory!':'Game Over';
+  document.getElementById('endInfo').textContent='Rank: #'+rank+' | Kills: '+kills;
+  show('end');
+}
+
+function update(dt){
+  // Player movement: joystick or keyboard (WASD)
+  let ix=joy.x,iz=joy.y;
+  if(keys.a)ix-=1;if(keys.d)ix+=1;if(keys.w)iz-=1;if(keys.s)iz+=1;
+  const len=Math.hypot(ix,iz);if(len>1){ix/=len;iz/=len;}
+  if(player.alive){
+    let target=null,bd=40;
+    for(const e of entities)if(e!==player&&e.alive){const d=dist(player,e);if(d<bd){bd=d;target=e;}}
+    player.cd-=dt;
+    const wantFire=firing||keys[' '];
+    if(wantFire&&target&&player.cd<=0){shoot(player,target);player.cd=0.25;}
+    if(ix||iz){
+      moveEnt(player,ix*6*dt,iz*6*dt);
+      if(!(wantFire&&target))player.mesh.rotation.y=Math.atan2(ix,iz);
+    }
+  }
+  // Bot AI
+  for(const e of entities){
+    if(e.isPlayer||!e.alive)continue;
+    e.cd-=dt;e.wt-=dt;
+    let t=null,bd=30;
+    for(const o of entities)if(o!==e&&o.alive){const d=dist(e,o);if(d<bd){bd=d;t=o;}}
+    if(t&&e.cd<=0){shoot(e,t);e.cd=0.6+Math.random()*0.4;}
+    if(e.wt<=0){e.wa=Math.random()*6.28;e.wt=2+Math.random()*3;}
+    let dx=Math.sin(e.wa),dz=Math.cos(e.wa);
+    const p=e.mesh.position;
+    if(Math.hypot(p.x,p.z)>zoneR){dx=-p.x;dz=-p.z;const l=Math.hypot(dx,dz)||1;dx/=l;dz/=l;}
+    moveEnt(e,dx*2.5*dt,dz*2.5*dt);
+    if(!t)e.mesh.rotation.y=Math.atan2(dx,dz);
+  }
+  // Shrinking zone
+  zoneT+=dt;
+  if(zoneT>25)zoneR=Math.max(8,zoneR-dt*1.2);
+  zoneRing.scale.set(zoneR,zoneR,1);
+  for(const e of entities){
+    if(!e.alive)continue;
+    if(Math.hypot(e.mesh.position.x,e.mesh.position.z)>zoneR){
+      e.hp-=6*dt;
+      if(e.hp<=0)dead(e,null);
+    }
+  }
+  entities=entities.filter(e=>e.alive);
+  const aliveCount=entities.length;
+  if(running&&player.alive&&aliveCount===1)endGame(true);
+  // Camera follows player
+  const p=player.mesh.position;
+  cam.position.set(p.x,10,p.z+11);
+  cam.lookAt(p.x,1,p.z);
+  document.getElementById('hud').textContent=
+    'Alive: '+aliveCount+' | Kills: '+kills+' | HP: '+Math.max(0,Math.round(player.hp));
+}
+
+function loop(t){
+  if(!running)return;
+  const dt=Math.min((t-last)/1000,0.05);last=t;
+  update(dt);
+  if(running){renderer.render(scene,cam);requestAnimationFrame(loop);}
+}
+
+function startGame(){
+  for(const e of entities)scene.remove(e.mesh);
+  entities=[];
+  player=spawn(true,eq,female);
+  for(let i=0;i<49;i++)spawn(false,randOutfit(),Math.random()<0.5);
+  zoneR=MAP*0.9;zoneT=0;kills=0;firing=false;
+  S.games++;save();
+  running=true;last=performance.now();
+  show(null);
+  requestAnimationFrame(loop);
+}
+
+// ---------- Controls ----------
+const joyEl=document.getElementById('joy'),knob=document.getElementById('knob');
+let joyActive=false;
+function moveJoy(e){
+  const r=joyEl.getBoundingClientRect();
+  let dx=(e.clientX-(r.left+r.width/2))/(r.width/2);
+  let dy=(e.clientY-(r.top+r.height/2))/(r.height/2);
+  const l=Math.hypot(dx,dy);if(l>1){dx/=l;dy/=l;}
+  joy.x=dx;joy.y=dy;
+  knob.style.transform='translate('+(dx*35)+'px,'+(dy*35)+'px)';
+}
+function resetJoy(){joyActive=false;joy.x=0;joy.y=0;knob.style.transform='';}
+joyEl.addEventListener('pointerdown',e=>{joyActive=true;joyEl.setPointerCapture(e.pointerId);moveJoy(e);});
+joyEl.addEventListener('pointermove',e=>{if(joyActive)moveJoy(e);});
+joyEl.addEventListener('pointerup',resetJoy);
+joyEl.addEventListener('pointercancel',resetJoy);
+
+const fireBtn=document.getElementById('fire');
+fireBtn.addEventListener('pointerdown',e=>{firing=true;fireBtn.setPointerCapture(e.pointerId);});
+fireBtn.addEventListener('pointerup',()=>firing=false);
+fireBtn.addEventListener('pointercancel',()=>firing=false);
+
+// ---------- Menus ----------
+function show(id){
+  ['lobby','outfit','end'].forEach(x=>document.getElementById(x).classList.add('hidden'));
+  if(id)document.getElementById(id).classList.remove('hidden');
+  document.getElementById('fire').style.display=id?'none':'block';
+  document.getElementById('joy').style.display=id?'none':'block';
+}
+function renderGender(){document.getElementById('genderBtn').textContent='Character: '+(female?'Female':'Male')+' (change)';}
+function renderOutfit(){
+  document.getElementById('st').textContent='Kills: '+S.kills+' | Wins: '+S.wins+' | Matches: '+S.games;
+  const box=document.getElementById('list');box.innerHTML='';
+  for(const it of ITEMS){
+    const row=document.createElement('div');row.className='row';
+    const lbl=document.createElement('span');lbl.textContent=it.n+' ('+TYPE_NAME[it.t]+')';
+    const b=document.createElement('button');b.className='b';
+    b.style.minWidth='0';b.style.padding='6px 10px';b.style.fontSize='13px';
+    if(!it.ok()){b.textContent='🔒 '+it.req;b.disabled=true;b.style.background='#6b7280';}
+    else if(eq[it.t]===it.id){b.textContent='Equipped';b.disabled=true;b.style.background='#16a34a';}
+    else{b.textContent='Equip';b.onclick=()=>{eq[it.t]=it.id;save();renderOutfit();};}
+    row.append(lbl,b);box.appendChild(row);
+  }
+  const r=document.createElement('div');r.className='row';
+  r.innerHTML='<span>Rare Collection</span><span>Coming soon</span>';
+  box.appendChild(r);
+}
+document.getElementById('playBtn').onclick=startGame;
+document.getElementById('againBtn').onclick=startGame;
+document.getElementById('menuBtn').onclick=()=>show('lobby');
+document.getElementById('backBtn').onclick=()=>show('lobby');
+document.getElementById('outfitBtn').onclick=()=>{renderOutfit();show('outfit');};
+document.getElementById('genderBtn').onclick=()=>{female=!female;save();renderGender();};
+renderGender();
+show('lobby');
+</script>
+</body>
+</html>
